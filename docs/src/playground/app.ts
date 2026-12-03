@@ -1,4 +1,9 @@
-import type { GraphraumEasing, GraphraumMode } from "@yggy-tech/graphraum";
+import type {
+	GraphraumEasing,
+	GraphraumFlowDirection,
+	GraphraumFlowTrigger,
+	GraphraumMode,
+} from "@yggy-tech/graphraum";
 
 import {
 	type DemoSceneId,
@@ -118,6 +123,20 @@ export function startPlayground() {
 		);
 	}
 
+	/** Edge flow: dots travel along the edges of the hovered or selected node. Respects reduced motion by itself. */
+	function applyFlow() {
+		const values = new FormData(lens);
+		const speed = Number(values.get("flowSpeed"));
+		const speedValue = lens.elements.namedItem("flowSpeedValue");
+		if (speedValue instanceof HTMLOutputElement) speedValue.value = speed.toFixed(1);
+		stage.current?.graph.setFlow({
+			depth: Number(values.get("flowDepth")) === 2 ? 2 : 1,
+			direction: values.get("flowDirection") as GraphraumFlowDirection,
+			on: values.get("flow") as GraphraumFlowTrigger,
+			speed,
+		});
+	}
+
 	/** The orbit shows the focus tracking the selection from every angle. It needs 3D and respects reduced motion. */
 	function applyOrbit() {
 		const graph = stage.current?.graph;
@@ -160,6 +179,7 @@ export function startPlayground() {
 			select(first?.id ?? null);
 		}
 		applyDepthOfField(false);
+		applyFlow();
 		applyOrbit();
 		resetProve();
 	}
@@ -313,7 +333,10 @@ export function startPlayground() {
 	});
 	for (const button of lensButtons) button.addEventListener("click", () => toggleLens());
 	requireElement(lens, "[data-lens-close]").addEventListener("click", () => toggleLens(false));
-	lens.addEventListener("input", () => applyDepthOfField());
+	lens.addEventListener("input", () => {
+		applyDepthOfField();
+		applyFlow();
+	});
 	lens.addEventListener("change", applyOrbit);
 
 	requireElement(root, "#code-button").addEventListener("click", () => {

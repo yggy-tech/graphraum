@@ -46,6 +46,16 @@ import {
 } from "./depth-of-field";
 import { type DepthOfFieldFrame, DepthOfFieldPass } from "./depth-of-field-pass";
 import {
+	FLOW_PIXELS_PER_SECOND,
+	type FlowEdge,
+	flowDefaults,
+	flowPolyline,
+	type ResolvedFlowOptions,
+	resolveFlowOptions,
+	selectFlowEdges,
+} from "./edge-flow";
+import { EdgeFlowLayer, type FlowEdgePath } from "./edge-flow-rendering";
+import {
 	type EdgeMarkerInstance,
 	type EdgeSegmentInstance,
 	edgeTierFromDiagnosticsLod,
@@ -155,6 +165,7 @@ import type {
 	GraphraumEdgeState,
 	GraphraumEnterOptions,
 	GraphraumFarLookOptions,
+	GraphraumFlowOptions,
 	GraphraumFlyToOptions,
 	GraphraumFocusLensOptions,
 	GraphraumInteractionQualityOptions,
@@ -274,6 +285,9 @@ let warnedDepthOfFieldUnsupported = false;
 
 /** A lens size closer than this to its target counts as arrived, which ends the easing frames. */
 const LENS_SETTLE_EPSILON = 0.002;
+
+/** The longest clock step of the edge flow, so a hidden tab does not make the dots jump when it returns. */
+const FLOW_MAX_STEP_MS = 100;
 
 /** Canvas input that cancels a running `flyTo`, so people take over the camera at once. */
 const FLIGHT_CANCEL_EVENTS = ["keydown", "pointerdown", "wheel"] as const;
@@ -401,6 +415,15 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 	private radialCrispLayer: RadialCrispLayer | null = null;
 	private depthOfFieldStatus: GraphraumDepthOfFieldStatus = "off";
 	private focusLens: ResolvedFocusLensOptions = FOCUS_LENS_DEFAULTS;
+	private flow: ResolvedFlowOptions<EdgeAttributes> = flowDefaults();
+	private readonly flowLayer = new EdgeFlowLayer(this.scene);
+	private readonly flowPoint = new Vector3();
+	/** World units the flow clock has walked at speed 1; it only grows while dots move. */
+	private flowClock = 0;
+	private flowDirty = false;
+	private flowLastMs: number | null = null;
+	/** Dots stand still and evenly spaced, from the system's reduced motion preference. */
+	private flowStill = false;
 	/** Size factor shown for each node, by node index; 0 means not set yet. Sized on demand. */
 	private lensScales = new Float32Array(0);
 	/** True once lens factors were written to the GPU, so turning the lens off knows to reset them. */
@@ -437,6 +460,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 			void this.depthOfFieldNearStrength.retarget(this.depthOfFieldTargetNearStrength(), 0, resolveEasing("linear"));
 		}
 		if (options.focusLens !== undefined) this.focusLens = resolveFocusLensOptions(options.focusLens);
+		if (options.flow !== undefined) this.flow = resolveFlowOptions(options.flow);
 		this.antialias = options.antialias ?? false;
 		this.renderer = new WebGLRenderer({ antialias: this.antialias, alpha: true });
 		this.applyBackground();
@@ -640,6 +664,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		} else {
 			this.materializeViewport();
 		}
+		this.invalidateFlow();
 		this.requestRender();
 	}
 
@@ -739,6 +764,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		this.disposeGraphObjects();
 		this.adoptCompiled(data, compiled);
 		this.pruneEdgeStates();
+		this.invalidateFlow();
 
 		this.nodeCapacity = Math.min(this.maxVisibleNodes, nextCapacity(data.nodes.length));
 		const nodeCapacity = this.nodeCapacity;
@@ -926,6 +952,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 			nodeStrokeWidth.needsUpdate = true;
 			nodeStrokeColor.needsUpdate = true;
 		}
+		if (prepared.some((update) => update.positionChanged || update.sizeChanged)) this.invalidateFlow();
 		this.requestRender();
 	}
 
@@ -1024,6 +1051,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 			tier: this.lastEdgeLodTier,
 		});
 		if (!result.ok) this.materializeViewport();
+		this.invalidateFlow();
 		this.requestRender();
 	}
 
@@ -1089,6 +1117,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		) {
 			this.syncPinnedOverlay();
 		}
+		if (state === "selected" || state === "hovered") this.invalidateFlow();
 		this.requestRender();
 		if (state === "selected" || state === "hovered") this.notifyFocusChange();
 	}
@@ -1240,7 +1269,29 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		if (previous.enabled !== this.focusLens.enabled || previous.centerScale !== this.focusLens.centerScale) {
 			this.materializeViewport();
 		}
+		// The lens moves where edges meet their nodes.
+		this.invalidateFlow();
 		this.requestRender();
+	}
+
+	/**
+	 * Updates the edge flow; omitted fields keep their value and `false` turns it off. With a trigger
+	 * on, dots travel along the edges of the hovered or selected node (see `GraphraumFlowOptions`),
+	 * following each drawn edge path in 2D and 3D. One instanced draw call, placed on the GPU and
+	 * driven by one clock, so nothing runs per dot; with nothing in focus there is no draw call and
+	 * no animation frame. Dots stand still, evenly spaced, under `prefers-reduced-motion: reduce`,
+	 * which is read when the focus changes. Invalid options throw before anything changes.
+	 */
+	setFlow(options: GraphraumFlowOptions<EdgeAttributes> | false) {
+		this.flow = resolveFlowOptions(options, this.flow);
+		if (this.destroyed) return;
+		this.flowDirty = true;
+		this.requestRender();
+	}
+
+	/** The edge flow options in effect. */
+	getFlow(): ResolvedFlowOptions<EdgeAttributes> {
+		return this.flow;
 	}
 
 	/**
@@ -1709,6 +1760,8 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 			pickingStrategy: this.mode === "2d" ? "spatial-grid-2d" : "raycaster-3d",
 			coloredEdges: this.edgeColors.size,
 			dimmedEdges: this.dimmedEdgeIds.size,
+			flowDots: this.flowLayer.dots,
+			flowEdges: this.flowLayer.edges,
 			selectedEdges: this.selectedEdgeIds.size,
 			selectedNodes: this.selectedNodeIds.size,
 			subPixelEdgesSkipped: this.subPixelEdgesSkipped,
@@ -2101,6 +2154,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		this.disposeDepthOfFieldPass();
 		this.disposeRadialFocusPass();
 		this.disposeGraphObjects();
+		this.flowLayer.dispose();
 		this.renderer.dispose();
 		this.renderer.domElement.remove();
 	}
@@ -2126,6 +2180,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		this.qualityGovernor?.frame();
 		this.updateFocusLens();
 		this.updateEnter();
+		this.updateFlow(performance.now());
 		this.readGpuTimers();
 		const timer = this.gpuTimer;
 		const query = timer?.context.createQuery() ?? null;
@@ -2138,6 +2193,8 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		// Only the pass of the current mode keeps its render targets.
 		if (radial) this.disposeDepthOfFieldPass();
 		else this.disposeRadialFocusPass();
+		// The radial branch below draws the flow's first ring crisp; every other frame draws it in the scene.
+		this.flowLayer.syncCrisp(null);
 		if (radialFocus && this.radialFocusPass) {
 			this.renderer.info.autoReset = false;
 			this.renderer.info.reset();
@@ -2347,6 +2404,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 		);
 		const layer = this.radialCrispLayer ?? new RadialCrispLayer();
 		this.radialCrispLayer = layer;
+		this.flowLayer.syncCrisp(layer.scene);
 		layer.sync(
 			{ edgeMesh: this.edgeMesh, nodeMesh },
 			[...crispNodes].flatMap((index) => {
@@ -2539,6 +2597,103 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 			return this.data.edges[edgeIndex]?.id ?? null;
 		}
 		return null;
+	}
+
+	/** Marks the flow's paths stale; the next frame rebuilds them. Free while the flow is off and idle. */
+	private invalidateFlow() {
+		if (this.flow.on === "off" && !this.flowLayer.active) return;
+		this.flowDirty = true;
+		this.requestRender();
+	}
+
+	/**
+	 * Per frame: rebuilds the dots when the focus or a path changed, then advances the one clock the
+	 * shader reads. Asks for another frame only while dots move, so an idle flow, or one with nothing
+	 * in focus, leaves the frame loop alone.
+	 */
+	private updateFlow(nowMs: number) {
+		if (!this.flowDirty && !this.flowLayer.active) return;
+		if (this.flowDirty) this.rebuildFlow();
+		if (!this.flowLayer.active) {
+			this.flowLastMs = null;
+			return;
+		}
+		if (!this.flowStill) {
+			const step = this.flowLastMs === null ? 0 : Math.min(nowMs - this.flowLastMs, FLOW_MAX_STEP_MS);
+			this.flowLastMs = nowMs;
+			this.flowClock += (step / 1000) * FLOW_PIXELS_PER_SECOND * this.flow.speed * this.flowWorldPerPixel();
+			this.requestRender();
+		}
+		const setup = resolveSceneDrawSetup(this.mode, this.scene3d);
+		this.flowLayer.update({
+			clock: this.flowStill ? 0 : this.flowClock,
+			depthTest: setup.edgeDepthTest,
+			edgeRenderOrder: setup.edgeRenderOrder,
+			viewportHeight: this.canvasHeight,
+		});
+	}
+
+	private rebuildFlow() {
+		this.flowDirty = false;
+		const paths = this.flowPaths();
+		if (paths.length === 0) {
+			this.flowLayer.clear();
+			return;
+		}
+		this.flowStill = prefersReducedMotion();
+		this.flowLayer.set(paths, this.flow, this.flowStill);
+	}
+
+	/** The drawn path and colour of every edge that flows for the current focus. */
+	private flowPaths(): FlowEdgePath[] {
+		const { flow } = this;
+		// Aggregated density nodes stand for many nodes, so no edge between two real ones is drawn.
+		if (flow.on === "off" || !this.nodeMesh || this.densityLodActive) return [];
+		const toIndices = (ids: Iterable<string>) =>
+			[...ids].flatMap((id) => {
+				const index = this.nodeIndices.get(id);
+				return index === undefined ? [] : [index];
+			});
+		const hover = flow.on === "select" ? [] : toIndices(this.hoveredNodeIds);
+		const select = flow.on === "hover" ? [] : toIndices(this.selectedNodeIds);
+		if (hover.length + select.length === 0) return [];
+		const selected = selectFlowEdges({
+			direction: flow.direction,
+			edgeNodeIndices: this.edgeNodeIndices,
+			hover,
+			incidentEdgeIndices: this.incidentEdgeIndices,
+			maxEdges: flow.maxEdges,
+			select,
+			selectDepth: flow.depth,
+			weightOf: flow.weightBy === "evidence" ? (edgeIndex) => this.flowEdgeWeight(edgeIndex) : undefined,
+		});
+		// The same packing the edges are drawn from, so a curve, a trimmed end or a state colour is followed.
+		const segmentsByEdge = new Map<number, EdgeSegmentInstance[]>();
+		for (const segment of this.packEdges(selected.map(({ edgeIndex }) => edgeIndex)).segments) {
+			const segments = segmentsByEdge.get(segment.edgeIndex);
+			if (segments) segments.push(segment);
+			else segmentsByEdge.set(segment.edgeIndex, [segment]);
+		}
+		return selected.flatMap((edge: FlowEdge) => {
+			const segments = segmentsByEdge.get(edge.edgeIndex);
+			const polyline = segments ? flowPolyline(segments, edge.reversed) : null;
+			const first = segments?.[0];
+			return polyline && first ? [{ color: first.color, edge, polyline, width: first.width }] : [];
+		});
+	}
+
+	private flowEdgeWeight(edgeIndex: number): number | undefined {
+		const edge = this.data.edges[edgeIndex];
+		if (!edge) return undefined;
+		return this.flow.weight ? this.flow.weight(edge) : edge.weight;
+	}
+
+	/** World units one CSS pixel covers where the dots are: the view's one scale in 2D, the focus depth in 3D. */
+	private flowWorldPerPixel(): number {
+		if (!(this.camera instanceof PerspectiveCamera)) return this.worldUnitsPerPixel();
+		const { center } = this.flowLayer;
+		const distance = this.camera.position.distanceTo(this.flowPoint.set(center.x, center.y, center.z));
+		return (2 * distance * Math.tan((this.camera.fov * Math.PI) / 360)) / Math.max(this.canvasHeight, 1);
 	}
 
 	/** Writes the shared scale to the far look uniforms; 2D only, because 3D has no one scale. */
@@ -2748,6 +2903,8 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 	 */
 	private materializeViewport(pinnedInMain = false, cameraMoved = false) {
 		if (!this.nodeMesh || !this.nodePickMesh || !this.edgeMesh) return;
+		// A camera move changes no path in the world; anything else may.
+		if (!cameraMoved) this.invalidateFlow();
 		const bounds = this.getViewportBounds2d();
 		const visibleNodeCandidates = bounds
 			? this.spatialGrid2d.queryBounds(bounds, this.viewportOverscan)

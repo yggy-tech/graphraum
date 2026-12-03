@@ -125,6 +125,42 @@ focusLens(400, 800); // { scale: 0.75, labelAlpha: 0 }
 focusLens(100, 400, { centerScale: 3, reach: 0.25 });
 ```
 
+## Edge flow
+
+Edge flow makes a relation read as something that moves. When a node is hovered or selected, small dots travel along its edges, from the source of each relation to its target. It works in 2D and 3D, follows curved edges along their drawn path, and is off by default.
+
+```ts
+const graph = new Graphraum(container, { flow: { on: "both" } });
+
+graph.setFlow({ on: "select", depth: 2, direction: "outward" }); // omitted fields keep their values
+graph.setFlow(false);
+```
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `on` | `"hover"`, `"select"`, `"both"`, `"off"` | `"off"` |
+| `depth` | `1` is the node's own edges. `2` adds the edges of its neighbours, with fainter and slower dots. A hovered node always flows at depth 1. | `1` |
+| `direction` | `"relation"` runs source to target. `"outward"` and `"inward"` run away from or toward the focused node. An edge between two nodes equally close to the focus keeps its relation direction. | `"relation"` |
+| `speed` | `1` is about 60 CSS pixels per second on screen. Above 0, at most 10. | `0.5` |
+| `density` | Dots per edge, a whole number from 1 to 32. | `5` |
+| `dotSize` | A diameter in CSS pixels, or `"auto"`: twice the edge's drawn width, at least 2 pixels. | `"auto"` |
+| `weightBy` | `"evidence"` scales each edge by its weight: 0.5x to 1.5x the dots and 0.7x to 1.3x the speed. | `"none"` |
+| `weight` | A function from an edge to its weight, 0 to 1. Defaults to the edge's `weight` field; an edge without one sits in the middle. | the `weight` field |
+| `maxEdges` | The most edges animated at once, 1 to 5000. The focused node's own edges win, then heavier ones with `weightBy`. | `400` |
+
+Dots are plain discs in the edge's colour, at 0.7 opacity (0.35 on the second ring), and fade in and out over the first and last fifth of the edge. Other edges and nodes keep the dimming you set; the flow adds none. With the focus lens, depth of field or the radial focus on, the dots draw with the rest of the frame, and under the radial focus the dots of the focused node's own edges stay sharp with their edges.
+
+Everything about it is cheap by construction. The dots are one instanced draw call, and their positions are worked out in the shader from one clock, so a running flow costs one uniform write and one draw per frame and nothing per dot. With nothing hovered or selected, or `on: "off"`, there is no draw call and no animation frame: the two-draw-call baseline holds. While dots move graphraum asks for a frame each time and stops when the flow ends. The dots are rebuilt only when the focus, the data, a node position or an edge colour changes, for at most `maxEdges` edges. `getDiagnostics()` reports `flowDots` and `flowEdges`. Aggregated density tiers draw no flow.
+
+With `prefers-reduced-motion: reduce` the dots stand still and evenly spaced, and no frames are requested. The preference is read when the focus changes.
+
+```ts
+// Edge weights from your own data: more evidence, more and faster dots.
+const graph = new Graphraum<NodeData, EdgeData>(container, {
+  flow: { on: "select", weightBy: "evidence", weight: (edge) => edge.attributes.confidence },
+});
+```
+
 ## Density policy
 
 Color, shape, and size can remain visible across the graph. Titles use the budgeted overlay policy above (`autoLabels` or a host-owned `setLabels()` list). Full properties, actions, and rich HTML cards belong to a bounded focused or selected subset. This preserves both accessibility and the dense rendering path.

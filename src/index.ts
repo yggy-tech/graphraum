@@ -5,6 +5,8 @@ export {
 	DEFAULT_ENDPOINT_CLEARANCE,
 	trimEdgeEndpoints,
 } from "./edge-endpoint-attach";
+export type { ResolvedFlowOptions } from "./edge-flow";
+export { flowDefaults } from "./edge-flow";
 export { graphraumEdgePaths } from "./edge-styles";
 export type { ResolvedFarLookOptions } from "./far-look";
 export {
@@ -71,6 +73,9 @@ export type {
 	GraphraumEdgeVisual,
 	GraphraumEnterOptions,
 	GraphraumFarLookOptions,
+	GraphraumFlowDirection,
+	GraphraumFlowOptions,
+	GraphraumFlowTrigger,
 	GraphraumFlyToOptions,
 	GraphraumFocusLensOptions,
 	GraphraumFocusMode,

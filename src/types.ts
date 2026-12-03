@@ -154,6 +154,11 @@ export type GraphraumEdge<EdgeAttributes = undefined> = {
 	id: string;
 	source: string;
 	target: string;
+	/**
+	 * Optional evidence weight, 0..1 (values outside are clamped). Only `flow.weightBy: "evidence"` reads
+	 * it: a heavier edge gets more and faster dots. Use `flow.weight` to derive it from your own fields.
+	 */
+	weight?: number;
 } & GraphraumAttributes<EdgeAttributes>;
 
 export interface GraphraumData<NodeAttributes = undefined, EdgeAttributes = undefined> {
@@ -607,6 +612,65 @@ export interface GraphraumFarLookOptions {
 /** The quality tier in effect: `full` when the camera rests or the option is off. */
 export type GraphraumInteractionQuality = "full" | "minimal" | "reduced";
 
+/** What starts the edge flow: a hovered node, a selected node, either, or nothing. */
+export type GraphraumFlowTrigger = "both" | "hover" | "off" | "select";
+
+/**
+ * Which way the dots travel. `relation` follows each edge from its source to its target. `outward`
+ * and `inward` are relative to the focused node: away from it or toward it. An edge between two
+ * focused nodes, or between two nodes at the same distance from the focus, keeps the relation direction.
+ */
+export type GraphraumFlowDirection = "inward" | "outward" | "relation";
+
+/**
+ * Opt-in edge flow: small dots travel along the edges of a hovered or selected node, so a relation
+ * reads as something that moves from one node to another. Dots follow the drawn edge path, curved
+ * ones included, in 2D and 3D. It is one extra instanced draw call, only while a node is in focus;
+ * with nothing in focus, or `on: "off"`, it costs no draw call and no animation frames. Dots are plain
+ * discs in the edge's colour, fade in and out over the first and last fifth of the edge, and leave the
+ * dimming of other edges and nodes as it is. With `prefers-reduced-motion: reduce` they stand still,
+ * evenly spaced. See `Graphraum.setFlow`.
+ */
+export interface GraphraumFlowOptions<EdgeAttributes = undefined> {
+	/** Default `"off"`: consumers opt in. `"both"` flows for the hovered and the selected nodes. */
+	on?: GraphraumFlowTrigger;
+	/**
+	 * How far the flow reaches from a selected node: `1` is its own edges, `2` adds the edges of its
+	 * neighbours, with fainter (0.35 instead of 0.7 alpha) and slower (0.55x) dots. A hovered node
+	 * always flows at depth 1. Default 1.
+	 */
+	depth?: 1 | 2;
+	/** Default `"relation"`. */
+	direction?: GraphraumFlowDirection;
+	/**
+	 * Dot speed. `1` is about 60 CSS pixels per second on screen, in 2D and, measured at the focused
+	 * edges, in 3D. Positive and at most 10. Default 0.5.
+	 */
+	speed?: number;
+	/** Dots per edge, a whole number from 1 to 32. Default 5. */
+	density?: number;
+	/**
+	 * Dot diameter in CSS pixels, or `"auto"` (default): twice the edge's drawn width, but at least
+	 * 2 pixels. A number is at most 64.
+	 */
+	dotSize?: number | "auto";
+	/**
+	 * `"evidence"` scales each edge's dots by its weight (see `weight`): 0.5x to 1.5x the density and
+	 * 0.7x to 1.3x the speed, with an edge without a weight in the middle. Default `"none"`.
+	 */
+	weightBy?: "evidence" | "none";
+	/**
+	 * Reads an edge's evidence weight for `weightBy: "evidence"`, 0..1. Return `undefined` for none.
+	 * Default: the edge's `weight` field.
+	 */
+	weight?: (edge: Readonly<GraphraumEdge<EdgeAttributes>>) => number | undefined;
+	/**
+	 * The most edges that animate at once, from 1 to 5000. Nearer edges win (the focused node's own
+	 * before its neighbours'), then heavier ones with `weightBy: "evidence"`. Default 400.
+	 */
+	maxEdges?: number;
+}
+
 export interface GraphraumOptions<NodeAttributes = undefined, EdgeAttributes = undefined> {
 	antialias?: boolean;
 	/** Opt-in 3D depth of field; off by default. Change it later with `setDepthOfField`. */
@@ -615,6 +679,8 @@ export interface GraphraumOptions<NodeAttributes = undefined, EdgeAttributes = u
 	farLook?: GraphraumFarLookOptions | false;
 	/** Opt-in focus lens; off by default. Change it later with `setFocusLens`. */
 	focusLens?: GraphraumFocusLensOptions;
+	/** Opt-in edge flow on hover or selection; off by default. Change it later with `setFlow`. */
+	flow?: GraphraumFlowOptions<EdgeAttributes>;
 	/** Opt-in lower quality while the camera moves; off by default. Change it later with `setInteractionQuality`. */
 	interactionQuality?: GraphraumInteractionQualityOptions;
 	/** Scene options; see `Graphraum.setScene`. */
@@ -673,6 +739,10 @@ export interface GraphraumDiagnostics {
 	/** Edges painted in a host colour by `setEdgeColors`. */
 	coloredEdges: number;
 	dimmedEdges: number;
+	/** Dots the edge flow draws in the last frame; 0 when it is off or nothing is in focus. */
+	flowDots: number;
+	/** Edges the flow animates in the last frame. */
+	flowEdges: number;
 	selectedEdges: number;
 	selectedNodes: number;
 	/** Overview edges left out because they cover under a pixel on screen (2D; 0 in 3D and under the budget). */

@@ -69,6 +69,9 @@ export const FAR_LOOK_STRENGTH = 0.2;
 export function farLookAmount(nodePixels: number, nearPixels: number, farPixels: number): number;
 
 // @public
+export function flowDefaults<EdgeAttributes = undefined>(): ResolvedFlowOptions<EdgeAttributes>;
+
+// @public
 export const FOCUS_LENS_DEFAULTS: ResolvedFocusLensOptions;
 
 // @public
@@ -124,6 +127,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
     getDiagnostics(): GraphraumDiagnostics;
     // (undocumented)
     getEdgePresentation(edgeId: string): CompiledGraphraumPresentation | null;
+    getFlow(): ResolvedFlowOptions<EdgeAttributes>;
     getFocusLens(): ResolvedFocusLensOptions;
     getFocusLensLabelAlpha(nodeId: string): number;
     // (undocumented)
@@ -162,6 +166,7 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
     setEdgeSelection(edgeIds: Iterable<string>): void;
     setEdgeState(state: GraphraumEdgeState, edgeIds: Iterable<string>): void;
     setFarLook(options: GraphraumFarLookOptions | false): void;
+    setFlow(options: GraphraumFlowOptions<EdgeAttributes> | false): void;
     setFocusLens(options: GraphraumFocusLensOptions): void;
     setIconAtlas(atlas: GraphraumIconAtlas | null, options?: GraphraumIconOptions): void;
     setInteractionQuality(options: GraphraumInteractionQualityOptions): void;
@@ -308,6 +313,8 @@ export interface GraphraumDiagnostics {
     // (undocumented)
     dimmedEdges: number;
     edgeDepth: GraphraumEdgeDepth;
+    flowDots: number;
+    flowEdges: number;
     // (undocumented)
     gpuDrawCalls: number;
     // (undocumented)
@@ -365,6 +372,7 @@ export type GraphraumEdge<EdgeAttributes = undefined> = {
     id: string;
     source: string;
     target: string;
+    weight?: number;
 } & GraphraumAttributes<EdgeAttributes>;
 
 // @public
@@ -430,6 +438,25 @@ export interface GraphraumFarLookOptions {
     nearPixels?: number;
     strength?: number;
 }
+
+// @public
+export type GraphraumFlowDirection = "inward" | "outward" | "relation";
+
+// @public
+export interface GraphraumFlowOptions<EdgeAttributes = undefined> {
+    density?: number;
+    depth?: 1 | 2;
+    direction?: GraphraumFlowDirection;
+    dotSize?: number | "auto";
+    maxEdges?: number;
+    on?: GraphraumFlowTrigger;
+    speed?: number;
+    weight?: (edge: Readonly<GraphraumEdge<EdgeAttributes>>) => number | undefined;
+    weightBy?: "evidence" | "none";
+}
+
+// @public
+export type GraphraumFlowTrigger = "both" | "hover" | "off" | "select";
 
 // @public
 export interface GraphraumFlyToOptions {
@@ -634,6 +661,7 @@ export interface GraphraumOptions<NodeAttributes = undefined, EdgeAttributes = u
     antialias?: boolean;
     depthOfField?: GraphraumDepthOfFieldOptions;
     farLook?: GraphraumFarLookOptions | false;
+    flow?: GraphraumFlowOptions<EdgeAttributes>;
     focusLens?: GraphraumFocusLensOptions;
     interactionQuality?: GraphraumInteractionQualityOptions;
     // (undocumented)
@@ -997,6 +1025,28 @@ export interface ResolvedFarLookOptions {
     readonly nearPixels: number;
     // (undocumented)
     readonly strength: number;
+}
+
+// @public
+export interface ResolvedFlowOptions<EdgeAttributes = undefined> {
+    // (undocumented)
+    readonly density: number;
+    // (undocumented)
+    readonly depth: 1 | 2;
+    // (undocumented)
+    readonly direction: GraphraumFlowDirection;
+    // (undocumented)
+    readonly dotSize: number | "auto";
+    // (undocumented)
+    readonly maxEdges: number;
+    // (undocumented)
+    readonly on: GraphraumFlowTrigger;
+    // (undocumented)
+    readonly speed: number;
+    // (undocumented)
+    readonly weight: ((edge: Readonly<GraphraumEdge<EdgeAttributes>>) => number | undefined) | undefined;
+    // (undocumented)
+    readonly weightBy: "evidence" | "none";
 }
 
 // @public

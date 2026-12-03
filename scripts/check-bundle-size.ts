@@ -25,8 +25,9 @@ import { dirname, join } from "node:path";
 // 62 400 for the main entry since streamed nodes grow in (enter timing, per-frame growth over the lens attribute), 60.5 KiB at that change.
 // 16 800 for the lod entry since the layer moves to a grown tree (update, member vote, glide tracks), 16.0 KiB at that change.
 // 65 000 for the main entry since the far look and the shared view scale: the halo layer, its shaders and uniforms, the muted node colours, thin grey edges and option checks, 2.3 KiB gzip over the 61 526 bytes before.
+// 71 000 for the main entry since the edge flow: the path-walking dot shader, the active-edge selection, polyline building and option checks, 5.7 KiB gzip over the 62.9 KiB before (68.6 KiB now). The flow is opt-in; loading it on demand is the way to win this back if the main bundle has to shrink.
 const BUDGETS = [
-	{ file: "dist/index.js", gzipBytes: 65_000 },
+	{ file: "dist/index.js", gzipBytes: 71_000 },
 	{ file: "dist/styles.js", gzipBytes: 1_500 },
 	{ file: "dist/layout.js", gzipBytes: 7_500 },
 	{ file: "dist/layout-start.js", gzipBytes: 4_500 },

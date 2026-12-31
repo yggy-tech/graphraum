@@ -385,6 +385,8 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 	private autoOrbit: AutoOrbitLoop | null = null;
 	private flight: ActiveCameraFlight | null = null;
 	private readonly flightDirection = new Vector3();
+	/** How far the graph reached from a camera position when it was last measured; see `holdGraphInClipRange`. */
+	private heldClip: { nodes: GraphraumNodes<NodeAttributes>; position: Vector3; reach: number } | null = null;
 	/** True only during the orbit's own `controls.update(dt)`; see `handleViewChange`. */
 	private orbitUpdating = false;
 	private readonly resolveColor = createColorResolver();
@@ -2486,7 +2488,30 @@ export class Graphraum<NodeAttributes = undefined, EdgeAttributes = undefined> {
 	 * only by 2D picking. 3D picking raycasts the instances and screen positions are projected per
 	 * call, so an orbit frame needs only a render, whose view listeners still run every frame.
 	 */
+	/**
+	 * Moves the clip planes with a camera the controls moved. Measuring the graph visits every node, so
+	 * one measurement is kept while the camera's travel since then cannot have left the graph behind.
+	 */
+	private holdGraphInClipRange() {
+		const camera = this.camera;
+		if (this.flight || !(camera instanceof PerspectiveCamera)) return;
+		const { position } = camera;
+		const { near } = perspectiveClipRange(position.distanceTo(this.controls.target), 0);
+		let far = camera.far;
+		const held = this.heldClip;
+		if (held?.nodes !== this.data.nodes || position.distanceTo(held.position) + held.reach > far) {
+			const reach = this.graphRadiusAround(position);
+			if (reach * 1.25 > far) far = reach * 4;
+			this.heldClip = { nodes: this.data.nodes, position: position.clone(), reach };
+		}
+		if (near === camera.near && far === camera.far) return;
+		camera.near = near;
+		camera.far = far;
+		camera.updateProjectionMatrix();
+	}
+
 	private readonly handleViewChange = () => {
+		this.holdGraphInClipRange();
 		this.qualityGovernor?.motion();
 		if (!this.orbitUpdating) this.materializeViewport(false, true);
 		this.requestRender();
